@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aerodesk"
+version = "0.1.0"
+description = "Windows-first desktop automation foundation"
+requires-python = ">=3.12"
+dependencies = ["pydantic>=2.7,<3", "Pillow>=10,<14"]
+
+[project.optional-dependencies]
+uia = ["pywinauto>=0.6.8,<0.7; platform_system == 'Windows'"]
+
+[project.scripts]
+aerodesk = "aerodesk.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
