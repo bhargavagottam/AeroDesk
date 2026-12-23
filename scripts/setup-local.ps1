@@ -23,7 +23,7 @@ try {
     & $python -m pip install -e '.[desktop,uia,voice]'
     if ($LASTEXITCODE -ne 0) { throw 'Backend installation failed.' }
     $destination = Join-Path $env:LOCALAPPDATA "AeroDesk\models\faster-whisper-$Whisper"
-    & $python -c 'import sys; from huggingface_hub import snapshot_download; snapshot_download(repo_id="Systran/faster-whisper-"+sys.argv[1], local_dir=sys.argv[2])' $Whisper $destination
+    & $python (Join-Path $PSScriptRoot 'download-whisper.py') $Whisper $destination
     if ($LASTEXITCODE -ne 0) { throw 'Whisper model download failed.' }
 } finally { Pop-Location }
 Write-Host 'Local models downloaded. Start with scripts\start-local.ps1 (same -Model and -Whisper options).'
