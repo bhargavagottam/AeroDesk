@@ -11,6 +11,10 @@ contextBridge.exposeInMainWorld('aero', {
   clearMarker: () => ipcRenderer.invoke('aero:clear'),
   transcribe: bytes => ipcRenderer.invoke('aero:voice', bytes),
   hide: () => ipcRenderer.invoke('aero:hide'),
+  assistantStart: prompt => ipcRenderer.invoke('aero:assistant-start', prompt),
+  assistantCurrent: () => ipcRenderer.invoke('aero:assistant-current'),
+  assistantApprove: (id, revision) => ipcRenderer.invoke('aero:assistant-approve', id, revision),
+  assistantStop: () => ipcRenderer.invoke('aero:assistant-stop'),
   onState: callback => {
     const handler = (_event, state) => callback(state)
     ipcRenderer.on('aero:state', handler)

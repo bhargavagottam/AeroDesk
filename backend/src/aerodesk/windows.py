@@ -143,6 +143,54 @@ class WindowsDriver:
             raise DesktopError("Window enumeration failed.")
         return result
 
+    def foreground_window(self) -> WindowInfo | None:
+        hwnd = self.user.GetForegroundWindow()
+        if not hwnd:
+            return None
+        try:
+            return self._describe(int(hwnd))
+        except DesktopError:
+            return None
+
+    def installed_apps(self):
+        from .discovery import installed_apps
+        return installed_apps()
+
+    def launch_installed(self, app, stop: Event) -> None:
+        from .discovery import launch_installed
+        launch_installed(self, app, stop)
+
+    def _process_executable(self, pid: int) -> str:
+        kernel = C.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [W.DWORD, W.BOOL, W.DWORD]
+        kernel.OpenProcess.restype = W.HANDLE
+        kernel.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)]
+        kernel.QueryFullProcessImageNameW.restype = W.BOOL
+        kernel.CloseHandle.argtypes = [W.HANDLE]
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            raise DesktopError("Cannot identify target process.")
+        try:
+            size = W.DWORD(1024)
+            buf = C.create_unicode_buffer(size.value)
+            if not kernel.QueryFullProcessImageNameW(handle, 0, buf, C.byref(size)):
+                raise DesktopError("Cannot identify target process.")
+            return Path(buf.value).name.lower()
+        finally:
+            kernel.CloseHandle(handle)
+
+    def navigate(self, target: WindowRef, url: str, stop: Event) -> None:
+        from .general import safe_url
+        safe_url(url)
+        if self._process_executable(target.pid) not in {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"}:
+            raise DesktopError("Focus a supported browser before navigating.")
+        self.activate(target, stop)
+        self._foreground(target)
+        check_cancelled(stop)
+        self._send([self._keyboard(0x11), self._keyboard(0x4C), self._keyboard(0x4C, flags=2), self._keyboard(0x11, flags=2)])
+        self.type_text(target, url, stop)
+        self.press(target, "enter", stop)
+
     def _foreground(self, target: WindowRef) -> WindowInfo:
         info = self.describe(target)
         if self.user.GetForegroundWindow() != target.hwnd:

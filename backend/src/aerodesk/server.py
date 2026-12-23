@@ -10,6 +10,8 @@ from .controller import DesktopError
 from .provider import CompatiblePlanner
 from .tasks import TaskManager
 from .voice import transcribe
+from .general import GeneralManager, GeneralRequest, TERMINAL
+from .gemini_voice import supports_gemini, transcribe_gemini
 
 
 class Revision(BaseModel):
@@ -21,6 +23,7 @@ def create_app(driver, planner, token: str):
     if len(token) < 32:
         raise RuntimeError("A strong local session token is required.")
     manager = TaskManager(driver, planner)
+    assistant = GeneralManager(driver, planner)
     app = FastAPI(title="AeroDesk local API", docs_url=None, redoc_url=None, openapi_url=None)
     voice_lock = Lock()
 
@@ -43,7 +46,8 @@ def create_app(driver, planner, token: str):
     def health():
         return {"status": "ready", "engine": manager.graph.engine,
                 "model_configured": planner is not None,
-                "voice_configured": bool(os.getenv("AERODESK_WHISPER_MODEL"))}
+                "voice_configured": bool(os.getenv("AERODESK_WHISPER_MODEL")) or supports_gemini(planner),
+                "voice_provider": "local" if os.getenv("AERODESK_WHISPER_MODEL") else "gemini" if supports_gemini(planner) else "off"}
 
     @app.get("/windows", dependencies=deps)
     def windows():
@@ -51,6 +55,9 @@ def create_app(driver, planner, token: str):
 
     @app.post("/tasks", dependencies=deps)
     def start(body: TaskRequest):
+        current = assistant.snapshot()
+        if current and current["status"] not in TERMINAL:
+            raise DesktopError("Stop the voice assistant task first.")
         return manager.start(body)
 
     @app.get("/tasks/current", dependencies=deps)
@@ -67,7 +74,27 @@ def create_app(driver, planner, token: str):
 
     @app.post("/stop", dependencies=deps)
     def stop():
+        assistant.stop()
         return manager.stop()
+
+    @app.post("/assistant", dependencies=deps)
+    def assistant_start(body: GeneralRequest):
+        previous = manager.snapshot()
+        if previous and previous["status"] not in TERMINAL:
+            raise DesktopError("Stop the previous task first.")
+        return assistant.start(body)
+
+    @app.get("/assistant/current", dependencies=deps)
+    def assistant_current():
+        return assistant.snapshot()
+
+    @app.post("/assistant/{task_id}/approve", dependencies=deps)
+    def assistant_approve(task_id: str, body: Revision):
+        return assistant.approve(task_id, body.revision)
+
+    @app.post("/assistant/stop", dependencies=deps)
+    def assistant_stop():
+        return assistant.stop()
 
     @app.websocket("/events")
     async def events(ws: WebSocket):
@@ -109,7 +136,11 @@ def create_app(driver, planner, token: str):
         if not voice_lock.acquire(blocking=False):
             raise HTTPException(409, "Transcription already running.")
         try:
-            return {"text": await run_in_threadpool(transcribe, bytes(data))}
+            if os.getenv("AERODESK_WHISPER_MODEL"):
+                return {"text": await run_in_threadpool(transcribe, bytes(data))}
+            if supports_gemini(planner):
+                return {"text": await run_in_threadpool(transcribe_gemini, planner, bytes(data))}
+            raise DesktopError("Configure a local Whisper model or Gemini audio provider.")
         finally:
             voice_lock.release()
 

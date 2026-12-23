@@ -2,6 +2,10 @@
 
 AeroDesk is an independent Windows-first AI desktop assistant project. Phase 1 builds an original, local desktop-control foundation before adding vision, LangGraph, LangSmith, voice and a desktop interface.
 
+## Voice-first desktop assistant (0.3.0)
+
+The compact voice-first assistant discovers installed applications, observes the active window, and performs general multi-app tasks. Start listening once, speak naturally and approve consequential actions by voice. See [Voice assistant setup, scope and limitations](docs/voice-assistant.md).
+
 ## Windows desktop beta (0.2.0)
 
 The develop branch now contains a Windows-first Electron + React desktop beta, FastAPI loopback backend, model-assisted guide and agent modes, local commands, optional speech transcription and LangGraph orchestration. Start with local commands; model access and selected-window screenshot/control sharing are opt-in.

@@ -23,7 +23,7 @@ def transcribe(audio: bytes) -> str:
                 _model = WhisperModel(str(model_path), device="cpu", compute_type="int8", local_files_only=True)
             # Use a local temporary file, removed when transcription completes.
             with tempfile.TemporaryDirectory(prefix="aerodesk-voice-") as directory:
-                path = Path(directory) / "recording.webm"
+                path = Path(directory) / ("recording.wav" if audio[:4] == b"RIFF" else "recording.webm")
                 path.write_bytes(audio)
                 segments, _ = _model.transcribe(str(path), vad_filter=True)
                 text = " ".join(s.text.strip() for s in segments).strip()

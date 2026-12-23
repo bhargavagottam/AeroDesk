@@ -5,7 +5,7 @@ const path = require('node:path')
 const net = require('node:net')
 
 let panel, overlay, overlayTimer, backend, token, port
-let quitting = false, eventStream, reconnectTimer
+let quitting = false, eventStream, reconnectTimer, lastAssistantRevision = ''
 const lock = app.requestSingleInstanceLock()
 if (!lock) app.quit()
 app.on('second-instance', () => panel?.show())
@@ -64,14 +64,14 @@ function connectEvents() {
 }
 function createPanel() {
   const area = screen.getPrimaryDisplay().workArea
-  const height = Math.min(760, area.height - 24)
+  const height = Math.min(420, area.height - 24)
   panel = new BrowserWindow({
-    width: 460, height, minWidth: 390, minHeight: 490,
-    x: area.x + area.width - 474, y: area.y + 12,
+    width: 365, height, minWidth: 325, minHeight: 240,
+    x: area.x + area.width - 379, y: area.y + 12,
     title: 'AeroDesk', backgroundColor: '#10222a', alwaysOnTop: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true,
-      nodeIntegration: false, sandbox: true, webSecurity: true
+      nodeIntegration: false, sandbox: true, webSecurity: true, backgroundThrottling: false
     }
   })
   panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -168,6 +168,36 @@ if (lock) app.whenReady().then(async () => {
   registered('voice', bytes => {
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > 8 * 1024 * 1024) throw new Error('Invalid recording.')
     return call('POST', '/voice', bytes, true)
+  })
+  registered('assistant-start', async prompt => {
+    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000) throw new Error('Invalid instruction.')
+    clearMarker()
+    panel?.hide()
+    await new Promise(resolve=>setTimeout(resolve,180))
+    try { return await call('POST','/assistant',{ prompt, consent:true, excluded_hwnd:ownHandle() || 0 }) }
+    catch(e) { panel?.showInactive(); throw e }
+  })
+  registered('assistant-current', async () => {
+    const state = await call('GET','/assistant/current')
+    const key = state ? state.id + ':' + state.revision : ''
+    if (state && key !== lastAssistantRevision && ['approval','completed','stopped','error'].includes(state.status) && !panel?.isVisible()) {
+      // Show the approval or result, but do not steal focus from the active app.
+      panel?.showInactive()
+    }
+    lastAssistantRevision = key
+    return state
+  })
+  registered('assistant-approve', async (id, rev) => {
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid task ID.')
+    panel?.hide()
+    await new Promise(resolve=>setTimeout(resolve,180))
+    try { return await call('POST','/assistant/'+id+'/approve',revision(rev)) }
+    catch(e) { panel?.showInactive(); throw e }
+  })
+  registered('assistant-stop', async () => {
+    const state=await call('POST','/assistant/stop')
+    panel?.showInactive()
+    return state
   })
   globalShortcut.register('CommandOrControl+Alt+Space', () => {
     if (panel?.isVisible()) panel.hide(); else panel?.show()
