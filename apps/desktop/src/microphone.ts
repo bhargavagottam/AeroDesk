@@ -15,7 +15,9 @@ export class Microphone {
   constructor(private onAudio:(wav:Uint8Array)=>Promise<void>,private muted:()=>boolean){}
   async start(){
     this.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false})
-    this.context=new AudioContext()
+    // Native WebAudio resampling gives Whisper its preferred 16 kHz input.
+    try { this.context=new AudioContext({sampleRate:16000}) }
+    catch { this.context=new AudioContext() }
     await this.context.resume()
     this.source=this.context.createMediaStreamSource(this.stream)
     this.node=this.context.createScriptProcessor(2048,1,1)

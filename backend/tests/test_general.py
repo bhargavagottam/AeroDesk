@@ -3,7 +3,7 @@ import time
 from unittest.mock import patch
 from io import BytesIO
 import wave
-from aerodesk.general import GeneralManager, GeneralRequest, Proposal, validate, safe_url, request_json, exact_launch
+from aerodesk.general import GeneralManager, GeneralRequest, Proposal, validate, safe_url, request_json, exact_launch, proposal_schema
 from aerodesk.controller import DesktopError
 from aerodesk.models import Bounds, WindowInfo, WindowRef, UIControl
 from threading import Event
@@ -51,6 +51,27 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(until(m,{"completed","error"})["status"],"completed")
         self.assertEqual(d.events,[("launch_installed","Chrome")])
         self.assertIsNone(exact_launch("Open Chrome and find shoes",d.catalog))
+
+    def test_duplicate_builtin_app_uses_exact_builtin(self):
+        apps=[{"name":"Notepad","id":"builtin:notepad"},{"name":"Notepad","id":"Windows.Notepad"}]
+        self.assertEqual(exact_launch("Open Notepad",apps).app,0)
+
+    def test_action_schema_requires_each_actions_fields(self):
+        variants={v['properties']['kind']['enum'][0]:v for v in proposal_schema()['oneOf']}
+        self.assertIn('app',variants['launch']['required'])
+        self.assertIn('x',variants['click']['required'])
+        self.assertIn('y',variants['click']['required'])
+        self.assertNotIn('app',variants['finish']['properties'])
+        self.assertTrue(all(not v['additionalProperties'] for v in variants.values()))
+
+    def test_accessible_control_click_uses_actual_bounds(self):
+        b=INFO.bounds
+        control=UIControl(name='Open Search',control_type='Button',bounds=Bounds(left=b.left+1,top=b.top+1,right=b.left+21,bottom=b.top+21))
+        action=validate(Proposal(kind='click_control',control=0,message='Open search'),{'active':INFO,'controls':[control]})
+        self.assertEqual(action['kind'],'click')
+        self.assertEqual((action['x'],action['y']),(b.left+10,b.top+10))
+        self.assertFalse(action['confirm'])
+        with self.assertRaises(DesktopError):validate(Proposal(kind='click_control',control=1,message='Open search'),{'active':INFO,'controls':[control]})
 
     def test_new_instruction_replaces_pending_approval(self):
         d=MultiDesktop()

@@ -6,6 +6,8 @@ const net = require('node:net')
 
 let panel, overlay, overlayTimer, backend, token, port
 let quitting = false, eventStream, reconnectTimer
+let backendReady = false
+let backendFailure = ''
 let expanded = false
 const lock = app.requestSingleInstanceLock()
 if (!lock) app.quit()
@@ -22,7 +24,7 @@ function getPort() {
   })
 }
 async function call(method, endpoint, body, raw = false) {
-  if (!backend || backend.exitCode !== null) throw new Error('Local backend is not running. Check setup and restart AeroDesk.')
+  if (!backendReady || !backend || backend.exitCode !== null) throw new Error(backendFailure || 'Local backend is starting. Please wait.')
   const headers = { 'X-AeroDesk-Token': token }
   if (body !== undefined) headers['Content-Type'] = raw ? 'application/octet-stream' : 'application/json'
   const response = await fetch('http://127.0.0.1:' + port + endpoint, {
@@ -45,10 +47,24 @@ async function launchBackend() {
     env: { ...process.env, AERODESK_SERVER_TOKEN: token, AERODESK_PORT: String(port) },
     windowsHide: true, stdio: 'ignore', shell: false
   })
-  backend.on('error', () => { backend = null })
+  backend.on('error', () => { backendReady=false;backendFailure='Unable to start the Python backend. Run local setup and restart.';backend = null })
+  backend.on('exit', code => { backendReady=false;backendFailure='The Python backend exited (code '+code+'). Restart AeroDesk.' })
+  // Uvicorn imports may take several seconds; wait before exposing the IPC API.
+  for (let i=0;i<80;i++) {
+    if (!backend || backend.exitCode !== null) break
+    try {
+      const response = await fetch('http://127.0.0.1:'+port+'/health',{
+        headers:{'X-AeroDesk-Token':token},signal:AbortSignal.timeout(500),redirect:'error'
+      })
+      if (response.ok) { backendReady=true;backendFailure='';return }
+    } catch {}
+    await new Promise(resolve=>setTimeout(resolve,500))
+  }
+  if (!backendFailure) backendFailure='The local backend did not become ready. Restart AeroDesk or rerun local setup.'
+  console.error(backendFailure)
 }
 function connectEvents() {
-  if (quitting || !backend) return
+  if (quitting || !backendReady || !backend) return
   try {
     eventStream = new WebSocket('ws://127.0.0.1:' + port + '/events')
     eventStream.addEventListener('open', () => eventStream.send(token))

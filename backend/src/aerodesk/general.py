@@ -34,10 +34,11 @@ class GeneralRequest(BaseModel):
 
 class Proposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    kind: Literal["launch", "focus", "navigate", "click", "scroll", "type", "key", "wait", "finish", "ask"]
+    kind: Literal["launch", "focus", "navigate", "click", "click_control", "scroll", "type", "key", "inspect", "wait", "finish", "ask"]
     message: str = Field(min_length=1, max_length=800)
     app: int | None = Field(default=None, ge=0, le=399)
     window: int | None = Field(default=None, ge=0, le=199)
+    control: int | None = Field(default=None, ge=0, le=99)
     url: str | None = Field(default=None, max_length=1800)
     x: int | None = Field(default=None, ge=0, le=999)
     y: int | None = Field(default=None, ge=0, le=999)
@@ -48,12 +49,34 @@ class Proposal(BaseModel):
 
     @model_validator(mode="after")
     def fields(self):
-        actual = {k for k in ("app","window","url","x","y","delta","text","key") if getattr(self,k) is not None}
+        actual = {k for k in ("app","window","control","url","x","y","delta","text","key") if getattr(self,k) is not None}
         expected = {"launch":{"app"}, "focus":{"window"}, "navigate":{"url"}, "click":{"x","y"},
-                    "scroll":{"x","y","delta"}, "type":{"text"}, "key":{"key"}}.get(self.kind,set())
+                    "click_control":{"control"}, "scroll":{"x","y","delta"}, "type":{"text"}, "key":{"key"}}.get(self.kind,set())
         if actual != expected:
             raise ValueError("Unexpected or missing action fields")
         return self
+
+
+def proposal_schema():
+    """A discriminated output schema: every action must include its own arguments."""
+    base={"message":{"type":"string","minLength":1,"maxLength":800},"consequential":{"type":"boolean"}}
+    index={"type":"integer","minimum":0,"maximum":399}
+    coordinate={"type":"integer","minimum":0,"maximum":999}
+    action_fields={
+        "launch":{"app":index},"focus":{"window":{"type":"integer","minimum":0,"maximum":199}},
+        "navigate":{"url":{"type":"string","maxLength":1800}},
+        "click":{"x":coordinate,"y":coordinate},
+        "click_control":{"control":{"type":"integer","minimum":0,"maximum":99}},
+        "scroll":{"x":coordinate,"y":coordinate,"delta":{"type":"integer","minimum":-1200,"maximum":1200}},
+        "type":{"text":{"type":"string","maxLength":1000}},
+        "key":{"key":{"type":"string","enum":["tab","escape","left","right","up","down","home","end","enter"]}},
+        "inspect":{},"wait":{},"finish":{},"ask":{},
+    }
+    variants=[]
+    for kind,fields in action_fields.items():
+        properties={"kind":{"type":"string","enum":[kind]},**base,**fields}
+        variants.append({"type":"object","properties":properties,"required":list(properties),"additionalProperties":False})
+    return {"oneOf":variants}
 
 
 PROMPT = """You are AeroDesk, a general purpose desktop assistant. The user's spoken request is the
@@ -64,14 +87,19 @@ Propose exactly one step per call; after every action you will receive a fresh o
 Return only a JSON object: {"kind": ..., "message": "short explanation", "consequential": false,
 plus required fields}. Allowed kinds:
 launch: app (integer from app catalog); focus: window (integer from current window list);
-navigate: url (ordinary HTTP/S URL, only in active browser); click: x,y integers 0..999
+navigate: url (ordinary HTTP/S URL, only in active browser); click_control: control (index from
+controls, preferred for named controls); click: x,y integers 0..999
 relative to active window; scroll: x,y,delta (nonzero multiples of 120, negative down);
-type: text; key: key (tab,escape,left,right,up,down,home,end,enter); wait: no other fields;
+type: text; key: key (tab,escape,left,right,up,down,home,end,enter); inspect: no other fields,
+request a screenshot if visual information is unavailable and necessary; wait: no other fields;
 finish: no other fields, only when observation substantiates completion; ask: no other fields,
 when you need the user. Do not invent indices or click through obscured/unknown controls.
 Use launch/focus/navigate when useful instead of clicking icons. Use wait for loading, not repeated clicks.
+When screenshot_attached is false, use click_control for an indexed accessible control or inspect
+to request the screenshot; do not guess raw pixel locations. Coordinates are normalized (0..999), not screen pixels.
 Set consequential true for any consequential action such as sending, buying, deleting,
 installing, updating, sharing data, changing security settings, or submitting a form.
+Routine launching, switching windows, reading and browsing/search navigation are not consequential by themselves.
 Never handle credentials, secrets, security prompts, arbitrary commands, elevated tasks or bypasses.
 Do not claim success from input dispatch; inspect the result. No Markdown or extra keys."""
 
@@ -139,27 +167,42 @@ def request_json(planner, messages, schema=None):
 
 
 def model_propose(planner, user, observation, history):
-    content = [{"type":"text","text":json.dumps({
+    metadata={
         "user_request":user, "open_windows":[{"index":i,"title":w.title} for i,w in enumerate(observation["windows"])],
         "installed_apps":[{"index":i,"name":a["name"]} for i,a in enumerate(observation["apps"])],
         "active_window":observation["active"].title if observation["active"] else None,
         "active_bounds":observation["active"].bounds.model_dump() if observation["active"] else None,
-        "controls":[c.model_dump() for c in observation["controls"]],
+        "controls":[{"index":i,**c.model_dump()} for i,c in enumerate(observation["controls"][:100])],
         "recent_step_results":history[-10:],
-    },ensure_ascii=False)}]
-    if observation["image"]:
-        image=observation["image"]
-        if getattr(planner,"native","")=="ollama":
-            from io import BytesIO
-            from PIL import Image
-            with Image.open(BytesIO(image)) as screenshot:
-                screenshot.thumbnail((1440,1440))
-                encoded=BytesIO(); screenshot.save(encoded,format="PNG"); image=encoded.getvalue()
-        content.append({"type":"image_url","image_url":{"url":"data:image/png;base64,"+base64.b64encode(image).decode()}})
-    try:
-        return Proposal.model_validate_json(request_json(planner,[{"role":"system","content":PROMPT},{"role":"user","content":content}],Proposal.model_json_schema()))
-    except ValueError:
-        raise DesktopError("Model returned invalid action JSON. No input was dispatched.") from None
+    }
+    def ask_model(include_image):
+        content=[{"type":"text","text":json.dumps({**metadata,"screenshot_attached":include_image},ensure_ascii=False)}]
+        if include_image:
+            image=observation["image"]
+            if getattr(planner,"native","")=="ollama":
+                from io import BytesIO
+                from PIL import Image
+                with Image.open(BytesIO(image)) as screenshot:
+                    screenshot.thumbnail((1440,1440))
+                    encoded=BytesIO(); screenshot.save(encoded,format="PNG"); image=encoded.getvalue()
+            content.append({"type":"image_url","image_url":{"url":"data:image/png;base64,"+base64.b64encode(image).decode()}})
+        try:
+            return Proposal.model_validate_json(request_json(planner,[{"role":"system","content":PROMPT},{"role":"user","content":content}],proposal_schema()))
+        except ValueError:
+            raise DesktopError("Model returned invalid action JSON. No input was dispatched.") from None
+    # Prefer low-cost accessibility grounding for routine actions on CPU. If the
+    # model needs pixels, retry with a screenshot before dispatching anything.
+    text_first=getattr(planner,"native","")=="ollama" and any(c.name for c in observation["controls"])
+    include_image=bool(observation["image"]) and not text_first
+    proposal=ask_model(include_image)
+    if proposal.kind in {"inspect","click","scroll"} and not include_image and observation["image"]:
+        proposal=ask_model(True)
+        include_image=True
+    if proposal.kind in {"click","scroll"} and not include_image:
+        return Proposal(kind="ask",message="I need a visible screenshot or an accessible control before clicking.")
+    if proposal.kind=="inspect":
+        return Proposal(kind="ask",message="I cannot see enough of the active window to continue safely.")
+    return proposal
 
 
 def safe_url(url):
@@ -194,6 +237,10 @@ def exact_launch(prompt, apps):
     name=normalized(match.group(1))
     if name=="system settings": name="windows settings"
     matches=[i for i,a in enumerate(apps) if normalized(a["name"])==name]
+    # Windows may list a built-in app twice via Get-StartApps and our catalog.
+    # Prefer a unique, exact built-in entry instead of asking a model to disambiguate.
+    builtin=[i for i in matches if apps[i]["id"].startswith("builtin:")]
+    if len(builtin)==1: return Proposal(kind="launch",app=builtin[0],message="Open "+apps[builtin[0]]["name"])
     if not matches:
         matches=[i for i,a in enumerate(apps) if normalized(a["name"]).endswith(" "+name)]
     ids={apps[i]["id"] for i in matches}
@@ -223,9 +270,18 @@ def validate(p, obs):
         result.update(url=safe_url(p.url),summary="Navigate to "+p.url)
         # Navigating a public URL is a routine operation; model risk flags still pause.
         result["confirm"] |= bool(BLOCK.search(p.url))
-    elif p.kind in {"click","scroll"}:
-        x,y=point(active,p.x,p.y)
-        result.update(x=x,y=y,summary=f"{p.kind.capitalize()} in {active.title} at ({x}, {y})")
+    elif p.kind in {"click","click_control","scroll"}:
+        if p.kind=="click_control":
+            if p.control>=len(obs["controls"]): raise DesktopError("Unknown accessible control.")
+            bounds=obs["controls"][p.control].bounds
+            b=active.bounds
+            left,top,right,bottom=max(b.left,bounds.left),max(b.top,bounds.top),min(b.right,bounds.right),min(b.bottom,bounds.bottom)
+            if left>=right or top>=bottom: raise DesktopError("Accessible control is outside the active window.")
+            x,y=(left+right-1)//2,(top+bottom-1)//2
+            result["kind"]="click"
+        else:
+            x,y=point(active,p.x,p.y)
+        result.update(x=x,y=y,summary=f"{result['kind'].capitalize()} in {active.title} at ({x}, {y})")
         if p.kind=="scroll":
             result["action"]=ScrollAction(target=active.ref,x=x,y=y,delta=p.delta)
         else:

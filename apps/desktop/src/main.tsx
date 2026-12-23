@@ -69,7 +69,7 @@ function App() {
     init()
     let polling=false
     const interval=setInterval(async()=>{
-      if(polling||taskBusy.current)return
+      if(!ready.current||polling||taskBusy.current)return
       polling=true;const epoch=requestEpoch.current
       try{const state=await window.aero.assistantCurrent();if(alive&&!taskBusy.current&&epoch===requestEpoch.current)apply(state)}catch{}finally{polling=false}
     },500)
@@ -133,6 +133,11 @@ function App() {
   }
   const label=error||task?.status==='error'?'Check details':task?.status==='approval'?'Say allow':active(task)?task?.status==='switching'?'Switching':'Working':listening?status==='Transcribing'?'Hearing you':'Listening':health?health.voice_configured?'Mic off':'Set up voice':'Connecting'
   const detail=error||task?.message||heard||'Press the microphone to listen.'
+  useEffect(()=>{
+    if(error||task?.status==='error'||task?.status==='approval'){
+      setExpanded(true);void window.aero.expand(true)
+    }
+  },[error,task?.status])
   function showDetails(){const next=!expanded;setExpanded(next);void window.aero.expand(next)}
   return <main className={expanded?'expanded':''}>
     <div className="dock">

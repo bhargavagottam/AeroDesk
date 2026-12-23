@@ -35,3 +35,5 @@ Clicking the microphone opts in to capturing spoken utterances and sending activ
 ## Tests
 
 python -m unittest discover -s tests -v from backend verifies the mock desktop and general agent control flow, without real Windows input. End-to-end microphone capture, model grounding, native app activation, API billing and desktop packaging must be tested on a Windows PC with the provider configured.
+
+Local speech now decodes microphone PCM WAV directly into 16 kHz samples, avoiding file-decoder incompatibilities. The local agent prefers indexed accessibility controls when available, requests vision when needed, and enforces per-action JSON fields before dispatching input. CPU-based image inference can still be much slower than text planning. If a request needs attention, the dock opens its compact details automatically.
