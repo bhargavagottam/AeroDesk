@@ -2,6 +2,12 @@
 
 AeroDesk is an independent Windows-first AI desktop assistant project. Phase 1 builds an original, local desktop-control foundation before adding vision, LangGraph, LangSmith, voice and a desktop interface.
 
+## Windows desktop beta (0.2.0)
+
+The develop branch now contains a Windows-first Electron + React desktop beta, FastAPI loopback backend, model-assisted guide and agent modes, local commands, optional speech transcription and LangGraph orchestration. Start with local commands; model access and selected-window screenshot/control sharing are opt-in.
+
+See [Desktop setup and test guide](docs/desktop-beta.md) for launch, API setup, model configuration, voice, evaluations and installer packaging. The existing CLI remains available for development.
+
 ## Phase 1: Desktop automation foundation
 
 - Discover visible windows, their HWND/PID and absolute screen rectangles.
@@ -11,7 +17,7 @@ AeroDesk is an independent Windows-first AI desktop assistant project. Phase 1 b
 - Require interactive confirmation for live input; recheck window identity, focus and click hit-testing.
 - Support cooperative cancellation, no concurrent input commands, and a platform driver boundary.
 
-There are no LLMs, external services, network listeners, background agents, or captured-data uploads in Phase 1. No API keys are needed. This is a CLI prototype, not an AI assistant or an installer yet.
+The original Phase 1 CLI needs no API keys, external services or network listeners. The separate desktop beta is documented above.
 
 ## Setup (Windows, PowerShell)
 
@@ -58,6 +64,6 @@ The unit suite uses a fake driver: no clicks, typing, app launches or screenshot
 
 ## Architecture and next milestone
 
-See [Phase 1 design](docs/phase1.md). Phase 2 will connect vision and the structured action contract with an explicit model boundary; Phase 3 will introduce LangGraph; Phase 4 will add LangSmith evaluation and monitoring. Live voice, streaming and the desktop frontend come later.
+See [Phase 1 design](docs/phase1.md) and [Desktop beta guide](docs/desktop-beta.md). The beta implements model-assisted steps and local task event streaming; full continuous audiovisual collaboration, long-running workflow persistence and macOS/Linux native drivers remain future work.
 
 AeroDesk is not derived from another desktop agent project. See LICENSE for this repository's license.

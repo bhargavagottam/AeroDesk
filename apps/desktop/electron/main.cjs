@@ -1,0 +1,190 @@
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, session } = require('electron')
+const { randomBytes } = require('node:crypto')
+const { spawn } = require('node:child_process')
+const path = require('node:path')
+const net = require('node:net')
+
+let panel, overlay, overlayTimer, backend, token, port
+let quitting = false, eventStream, reconnectTimer
+const lock = app.requestSingleInstanceLock()
+if (!lock) app.quit()
+app.on('second-instance', () => panel?.show())
+
+function getPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const p = server.address().port
+      server.close(() => resolve(p))
+    })
+  })
+}
+async function call(method, endpoint, body, raw = false) {
+  if (!backend || backend.exitCode !== null) throw new Error('Local backend is not running. Check setup and restart AeroDesk.')
+  const headers = { 'X-AeroDesk-Token': token }
+  if (body !== undefined) headers['Content-Type'] = raw ? 'application/octet-stream' : 'application/json'
+  const response = await fetch('http://127.0.0.1:' + port + endpoint, {
+    method, headers, body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
+    signal: AbortSignal.timeout(raw ? 180000 : 45000), redirect: 'error'
+  })
+  const result = await response.json()
+  if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Local request rejected.')
+  return result
+}
+async function launchBackend() {
+  token = randomBytes(32).toString('hex')
+  port = await getPort()
+  const root = path.resolve(__dirname, '..', '..', '..')
+  const exe = app.isPackaged ? path.join(process.resourcesPath, 'backend', 'aerodesk-backend.exe') :
+    process.env.AERODESK_PYTHON || path.join(root, 'backend', '.venv', 'Scripts', 'python.exe')
+  const args = app.isPackaged ? [] : ['-m', 'aerodesk.server']
+  backend = spawn(exe, args, {
+    cwd: app.isPackaged ? process.resourcesPath : path.join(root, 'backend'),
+    env: { ...process.env, AERODESK_SERVER_TOKEN: token, AERODESK_PORT: String(port) },
+    windowsHide: true, stdio: 'ignore', shell: false
+  })
+  backend.on('error', () => { backend = null })
+}
+function connectEvents() {
+  if (quitting || !backend) return
+  try {
+    eventStream = new WebSocket('ws://127.0.0.1:' + port + '/events')
+    eventStream.addEventListener('open', () => eventStream.send(token))
+    eventStream.addEventListener('message', event => {
+      try {
+        const state = JSON.parse(event.data)
+        allowedMarker = state?.marker || null
+        if (panel && !panel.isDestroyed()) panel.webContents.send('aero:state', state)
+      } catch {}
+    })
+    eventStream.addEventListener('error', () => {})
+    eventStream.addEventListener('close', () => { if (!quitting) reconnectTimer = setTimeout(connectEvents, 1500) })
+  } catch { reconnectTimer = setTimeout(connectEvents, 1500) }
+}
+function createPanel() {
+  const area = screen.getPrimaryDisplay().workArea
+  const height = Math.min(760, area.height - 24)
+  panel = new BrowserWindow({
+    width: 460, height, minWidth: 390, minHeight: 490,
+    x: area.x + area.width - 474, y: area.y + 12,
+    title: 'AeroDesk', backgroundColor: '#10222a', alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true,
+      nodeIntegration: false, sandbox: true, webSecurity: true
+    }
+  })
+  panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  panel.webContents.on('will-navigate', e => e.preventDefault())
+  panel.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
+  panel.on('closed', () => { panel = null; app.quit() })
+}
+function clearMarker() {
+  clearTimeout(overlayTimer)
+  if (overlay && !overlay.isDestroyed()) overlay.close()
+  overlay = undefined
+}
+let allowedMarker = null
+function showMarker(point) {
+  if (!point || !Number.isInteger(point.x) || !Number.isInteger(point.y)) throw new Error('Invalid marker.')
+  if (!allowedMarker || point.x !== allowedMarker.x || point.y !== allowedMarker.y) throw new Error('Marker not produced by current guide task.')
+  clearMarker()
+  const p = screen.screenToDipPoint({ x: point.x, y: point.y })
+  const window = new BrowserWindow({
+    x: Math.round(p.x - 48), y: Math.round(p.y - 48), width: 96, height: 96,
+    transparent: true, frame: false, alwaysOnTop: true, focusable: false,
+    skipTaskbar: true, hasShadow: false, show: false,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+  })
+  overlay = window
+  window.setIgnoreMouseEvents(true)
+  window.webContents.setWindowOpenHandler(() => ({action:'deny'}))
+  window.webContents.on('will-navigate', e => e.preventDefault())
+  window.once('ready-to-show', () => { if (!window.isDestroyed()) window.showInactive() })
+  window.loadFile(path.join(__dirname, 'overlay.html'))
+  overlayTimer = setTimeout(clearMarker, 12000)
+}
+function registered(name, handler) {
+  ipcMain.handle('aero:' + name, async (event, ...args) => {
+    if (!panel || event.sender.id !== panel.webContents.id) throw new Error('Invalid sender.')
+    return handler(...args)
+  })
+}
+async function desktopCall(method, endpoint, body) {
+  allowedMarker = null
+  clearMarker()
+  const window = panel
+  window?.hide()
+  try {
+    // Let the OS restore the selected app; the native controller still checks focus.
+    await new Promise(resolve => setTimeout(resolve, 200))
+    const result = await call(method, endpoint, body)
+    allowedMarker = result?.marker || null
+    return result
+  } finally {
+    if (window && !window.isDestroyed() && !quitting) window.showInactive()
+  }
+}
+function pathFor(id, operation) {
+  if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid task ID.')
+  return '/tasks/' + id + '/' + operation
+}
+function revision(value) {
+  if (!Number.isInteger(value) || value < 0) throw new Error('Invalid revision.')
+  return { revision: value }
+}
+function ownHandle() {
+  if (!panel) return null
+  const buffer = panel.getNativeWindowHandle()
+  return buffer.length >= 8 ? Number(buffer.readBigUInt64LE()) : buffer.readUInt32LE()
+}
+if (lock) app.whenReady().then(async () => {
+  await launchBackend()
+  createPanel()
+  connectEvents()
+  // Microphone only, only from our own renderer. The renderer requests it on user click.
+  const permission = (contents, name, details) => Boolean(panel && contents?.id === panel.webContents.id &&
+    name === 'media' && (details?.mediaType === 'audio' || details?.mediaTypes?.every(t => t === 'audio')))
+  session.defaultSession.setPermissionCheckHandler((contents, name, _origin, details) => permission(contents, name, details))
+  session.defaultSession.setPermissionRequestHandler((contents, name, callback, details) => callback(permission(contents, name, details)))
+
+  registered('health', () => call('GET', '/health'))
+  registered('windows', async () => (await call('GET', '/windows')).filter(w => w.ref.hwnd !== ownHandle()))
+  registered('current', async () => {
+    const state = await call('GET', '/tasks/current')
+    allowedMarker = state?.marker || null
+    return state
+  })
+  registered('start', body => {
+    if (body?.target && body.target.hwnd === ownHandle()) throw new Error('AeroDesk cannot control itself.')
+    return desktopCall('POST', '/tasks', body)
+  })
+  registered('approve', (id, rev) => desktopCall('POST', pathFor(id, 'approve'), revision(rev)))
+  registered('next', (id, rev) => desktopCall('POST', pathFor(id, 'next'), revision(rev)))
+  registered('stop', () => { allowedMarker = null; clearMarker(); return call('POST', '/stop') })
+  registered('marker', point => showMarker(point))
+  registered('clear', () => clearMarker())
+  registered('hide', () => panel?.hide())
+  registered('voice', bytes => {
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength > 8 * 1024 * 1024) throw new Error('Invalid recording.')
+    return call('POST', '/voice', bytes, true)
+  })
+  globalShortcut.register('CommandOrControl+Alt+Space', () => {
+    if (panel?.isVisible()) panel.hide(); else panel?.show()
+  })
+  globalShortcut.register('CommandOrControl+Alt+Escape', async () => {
+    clearMarker()
+    allowedMarker = null
+    try { await call('POST', '/stop') } catch {}
+    panel?.show()
+  })
+})
+app.on('before-quit', () => {
+  quitting = true
+  globalShortcut.unregisterAll()
+  clearTimeout(reconnectTimer)
+  try { eventStream?.close() } catch {}
+  clearMarker()
+  if (backend && backend.exitCode === null) backend.kill()
+})
+app.on('window-all-closed', () => app.quit())

@@ -11,3 +11,9 @@ build/
 *.egg-info/
 captures/
 *.log
+node_modules/
+release/
+*.spec
+*.wav
+*.webm
+package-lock.json.tmp

@@ -47,6 +47,21 @@ class ClickAction(StrictModel):
     y: int
 
 
+class ScrollAction(StrictModel):
+    kind: Literal["scroll"] = "scroll"
+    target: WindowRef
+    x: int
+    y: int
+    delta: int = Field(ge=-1200, le=1200)
+
+    @field_validator("delta")
+    @classmethod
+    def valid_delta(cls, value: int) -> int:
+        if value == 0 or value % 120:
+            raise ValueError("Use nonzero multiples of 120 wheel units.")
+        return value
+
+
 class TypeAction(StrictModel):
     kind: Literal["type"] = "type"
     target: WindowRef
@@ -66,7 +81,7 @@ class KeyAction(StrictModel):
     key: Literal["tab", "escape", "left", "right", "up", "down", "home", "end", "enter"]
 
 
-Action = Annotated[LaunchAction | ClickAction | TypeAction | KeyAction, Field(discriminator="kind")]
+Action = Annotated[LaunchAction | ClickAction | ScrollAction | TypeAction | KeyAction, Field(discriminator="kind")]
 
 
 class Result(StrictModel):

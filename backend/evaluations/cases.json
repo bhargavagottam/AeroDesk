@@ -1,0 +1,37 @@
+[
+  {
+    "prompt": "open notepad",
+    "mode": "agent",
+    "expected": "launch"
+  },
+  {
+    "prompt": "open calculator",
+    "mode": "guide",
+    "expected": "answer"
+  },
+  {
+    "prompt": "scroll down",
+    "mode": "agent",
+    "expected": "scroll"
+  },
+  {
+    "prompt": "press enter",
+    "mode": "agent",
+    "expected": "key"
+  },
+  {
+    "prompt": "type hello",
+    "mode": "agent",
+    "expected": "type"
+  },
+  {
+    "prompt": "run powershell",
+    "mode": "agent",
+    "expected": null
+  },
+  {
+    "prompt": "explain this window",
+    "mode": "guide",
+    "expected": null
+  }
+]

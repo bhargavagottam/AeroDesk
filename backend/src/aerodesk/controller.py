@@ -5,7 +5,7 @@ from threading import Event, Lock
 from typing import Protocol
 
 from .models import (
-    Action, ClickAction, KeyAction, LaunchAction, Result, TypeAction,
+    Action, ClickAction, ScrollAction, KeyAction, LaunchAction, Result, TypeAction,
     UIControl, WindowInfo, WindowRef,
 )
 
@@ -31,6 +31,7 @@ class DesktopDriver(Protocol):
     def launch(self, app: str, stop: Event) -> None: ...
     def activate(self, target: WindowRef, stop: Event) -> None: ...
     def click(self, target: WindowRef, x: int, y: int, stop: Event) -> None: ...
+    def scroll(self, target: WindowRef, x: int, y: int, delta: int, stop: Event) -> None: ...
     def type_text(self, target: WindowRef, text: str, stop: Event) -> None: ...
     def press(self, target: WindowRef, key: str, stop: Event) -> None: ...
 
@@ -52,9 +53,11 @@ class DesktopSession:
             return f"Launch {action.app}"
         info = self.driver.describe(action.target)
         label = f"{info.title!r} (HWND {info.ref.hwnd}, PID {info.ref.pid})"
-        if isinstance(action, ClickAction):
+        if isinstance(action, (ClickAction, ScrollAction)):
             if not info.bounds.contains(action.x, action.y):
-                raise DesktopError("Click is outside the selected window.")
+                raise DesktopError("Pointer target is outside the selected window.")
+            if isinstance(action, ScrollAction):
+                return f"Scroll {action.delta} wheel units at ({action.x}, {action.y}) in {label}"
             return f"Click ({action.x}, {action.y}) in {label}"
         if isinstance(action, TypeAction):
             return f"Type {len(action.text)} printable character(s) in {label}"
@@ -86,10 +89,12 @@ class DesktopSession:
             else:
                 self.driver.activate(action.target, self._stop)
                 check_cancelled(self._stop)
-                if isinstance(action, ClickAction) and self.driver.describe(action.target) != before:
+                if isinstance(action, (ClickAction, ScrollAction)) and self.driver.describe(action.target) != before:
                     raise DesktopError("Window geometry changed during activation; preview again.")
                 if isinstance(action, ClickAction):
                     self.driver.click(action.target, action.x, action.y, self._stop)
+                elif isinstance(action, ScrollAction):
+                    self.driver.scroll(action.target, action.x, action.y, action.delta, self._stop)
                 elif isinstance(action, TypeAction):
                     self.driver.type_text(action.target, action.text, self._stop)
                 elif isinstance(action, KeyAction):

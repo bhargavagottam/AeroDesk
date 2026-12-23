@@ -200,6 +200,19 @@ class WindowsDriver:
             INPUT(type=0, data=InputData(mi=MOUSEINPUT(dwFlags=0x0004))),
         ])
 
+    def scroll(self, target: WindowRef, x: int, y: int, delta: int, stop: Event) -> None:
+        check_cancelled(stop)
+        self._check_point(target, x, y)
+        if not self.user.SetCursorPos(x, y):
+            raise DesktopError("Could not move the pointer.")
+        check_cancelled(stop)
+        point = W.POINT()
+        if not self.user.GetCursorPos(C.byref(point)) or (point.x, point.y) != (x, y):
+            raise DesktopError("Pointer moved; scroll cancelled.")
+        self._check_point(target, x, y)
+        self._send([INPUT(type=0, data=InputData(mi=MOUSEINPUT(
+            dwFlags=0x0800, mouseData=delta & 0xffffffff)))])
+
     @staticmethod
     def _keyboard(vk: int, scan: int = 0, flags: int = 0) -> INPUT:
         return INPUT(type=1, data=InputData(ki=KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags)))
