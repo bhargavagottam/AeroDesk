@@ -56,7 +56,7 @@ def create_app(driver, planner, token: str):
     @app.post("/tasks", dependencies=deps)
     def start(body: TaskRequest):
         current = assistant.snapshot()
-        if current and current["status"] not in TERMINAL:
+        if current and not current.get("finished",False):
             raise DesktopError("Stop the voice assistant task first.")
         return manager.start(body)
 

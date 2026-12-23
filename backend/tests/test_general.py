@@ -3,7 +3,7 @@ import time
 from unittest.mock import patch
 from io import BytesIO
 import wave
-from aerodesk.general import GeneralManager, GeneralRequest, Proposal, validate, safe_url
+from aerodesk.general import GeneralManager, GeneralRequest, Proposal, validate, safe_url, request_json, exact_launch
 from aerodesk.controller import DesktopError
 from aerodesk.models import Bounds, WindowInfo, WindowRef, UIControl
 from threading import Event
@@ -44,6 +44,54 @@ def until(manager,statuses):
 
 
 class GeneralTests(unittest.TestCase):
+    def test_exact_app_launch_does_not_call_model(self):
+        d=MultiDesktop()
+        m=GeneralManager(d,None,lambda *_:self.fail("Simple app launch should not need a model"))
+        m.start(GeneralRequest(prompt="Open Chrome.",consent=True,excluded_hwnd=0))
+        self.assertEqual(until(m,{"completed","error"})["status"],"completed")
+        self.assertEqual(d.events,[("launch_installed","Chrome")])
+        self.assertIsNone(exact_launch("Open Chrome and find shoes",d.catalog))
+
+    def test_new_instruction_replaces_pending_approval(self):
+        d=MultiDesktop()
+        m=GeneralManager(d,None,lambda *_:Proposal(kind="click",x=500,y=500,message="Click"))
+        m.start(GeneralRequest(prompt="Click a button",consent=True,excluded_hwnd=0))
+        old=until(m,{"approval"})
+        m.start(GeneralRequest(prompt="Open Chrome",consent=True,excluded_hwnd=0))
+        self.assertEqual(until(m,{"completed","error"})["status"],"completed")
+        self.assertNotEqual(m.snapshot()["id"],old["id"])
+        self.assertEqual(d.events,[("launch_installed","Chrome")])
+        with self.assertRaises(DesktopError):m.approve(old["id"],old["revision"])
+
+    def test_ollama_native_structured_vision_request(self):
+        from aerodesk.provider import CompatiblePlanner
+        from unittest.mock import MagicMock
+        import json
+        planner=CompatiblePlanner(base_url="http://127.0.0.1:11434/v1",key="",model="qwen3-vl:4b-instruct",local=True)
+        planner.opener=MagicMock()
+        planner.opener.open.return_value.__enter__.return_value.read.return_value=b'{"message":{"content":"{}"}}'
+        request_json(planner,[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]}],Proposal.model_json_schema())
+        req=planner.opener.open.call_args.args[0]
+        body=json.loads(req.data)
+        self.assertEqual(req.full_url,"http://127.0.0.1:11434/api/chat")
+        self.assertEqual(body["messages"][0]["images"],["YQ=="])
+        self.assertEqual(body["format"],Proposal.model_json_schema())
+        self.assertFalse(body["think"])
+
+    def test_native_gemini_errors_and_payload(self):
+        from aerodesk.provider import CompatiblePlanner
+        from unittest.mock import MagicMock
+        from urllib.error import HTTPError
+        import json
+        planner=CompatiblePlanner(base_url="https://generativelanguage.googleapis.com/v1beta/openai",key="fake-test-key",model="test-model",local=False)
+        planner.opener=MagicMock()
+        planner.opener.open.return_value.__enter__.return_value.read.return_value=b'{"candidates":[{"content":{"parts":[{"text":"{}"}]}}]}'
+        self.assertEqual(request_json(planner,[{"role":"user","content":[{"type":"text","text":"look"}]}]),"{}")
+        req=planner.opener.open.call_args.args[0]
+        self.assertTrue(req.full_url.endswith("/models/test-model:generateContent"))
+        self.assertEqual(json.loads(req.data)["generationConfig"]["responseMimeType"],"application/json")
+        planner.opener.open.side_effect=HTTPError(req.full_url,429,"quota",None,None)
+        with self.assertRaisesRegex(DesktopError,"HTTP 429"):request_json(planner,[{"role":"user","content":"test"}])
     def test_dynamic_launch_and_navigation(self):
         d=MultiDesktop()
         actions=iter([Proposal(kind="launch",app=0,message="Open browser"),

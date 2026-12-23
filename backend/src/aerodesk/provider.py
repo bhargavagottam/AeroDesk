@@ -47,21 +47,25 @@ class CompatiblePlanner:
         if not local and not key:
             raise DesktopError("Set OPENAI_API_KEY or AERODESK_API_KEY.")
         self.url = base_url.rstrip("/") + "/chat/completions"
+        self.local = local
+        self.native = ("ollama" if local and endpoint.port == 11434 else
+                       "gemini" if endpoint.hostname == "generativelanguage.googleapis.com" else "compatible")
         self.key, self.model = key, model
-        self.opener = urllib.request.build_opener(NoRedirect())
+        self.opener = urllib.request.build_opener(*( [urllib.request.ProxyHandler({})] if local else []), NoRedirect())
 
     @classmethod
     def from_env(cls):
         provider = os.getenv("AERODESK_PROVIDER", "off").lower()
         if provider == "off":
             return None
-        if provider not in {"local", "openai"}:
-            raise DesktopError("AERODESK_PROVIDER must be off, local or openai.")
-        local = provider == "local"
+        if provider not in {"local", "ollama", "openai", "gemini"}:
+            raise DesktopError("AERODESK_PROVIDER must be off, local, ollama, gemini or openai.")
+        local = provider in {"local", "ollama"}
+        default_url = "http://127.0.0.1:11434/v1" if local else "https://generativelanguage.googleapis.com/v1beta/openai" if provider == "gemini" else "https://api.openai.com/v1"
         return cls(
-            base_url=os.getenv("AERODESK_BASE_URL", "http://127.0.0.1:11434/v1" if local else "https://api.openai.com/v1"),
+            base_url=os.getenv("AERODESK_BASE_URL", default_url),
             key=os.getenv("AERODESK_API_KEY", "" if local else os.getenv("OPENAI_API_KEY", "")),
-            model=os.getenv("AERODESK_MODEL", ""), local=local,
+            model=os.getenv("AERODESK_MODEL", "qwen3-vl:4b-instruct" if local else ""), local=local,
         )
 
     def propose(self, req, obs, history):

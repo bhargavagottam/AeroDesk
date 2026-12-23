@@ -25,10 +25,8 @@ def transcribe(audio: bytes) -> str:
             with tempfile.TemporaryDirectory(prefix="aerodesk-voice-") as directory:
                 path = Path(directory) / ("recording.wav" if audio[:4] == b"RIFF" else "recording.webm")
                 path.write_bytes(audio)
-                segments, _ = _model.transcribe(str(path), vad_filter=True)
+                segments, _ = _model.transcribe(str(path), vad_filter=True, beam_size=1, condition_on_previous_text=False)
                 text = " ".join(s.text.strip() for s in segments).strip()
-            if not text:
-                raise DesktopError("No speech detected.")
             return text[:2000]
         except ImportError:
             raise DesktopError("Install the voice extra: pip install -e '.[voice]'") from None

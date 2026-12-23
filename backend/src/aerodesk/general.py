@@ -4,6 +4,8 @@ import ipaddress
 import json
 import re
 import urllib.request
+import urllib.error
+from urllib.parse import quote
 from dataclasses import dataclass, field
 from threading import Event, RLock, Thread
 from time import monotonic
@@ -74,25 +76,66 @@ Never handle credentials, secrets, security prompts, arbitrary commands, elevate
 Do not claim success from input dispatch; inspect the result. No Markdown or extra keys."""
 
 
-def request_json(planner, messages):
+def request_json(planner, messages, schema=None):
     """Use configured HTTPS/loopback provider; no credentials or screen data logged."""
     body = {"model":planner.model,"messages":messages,"stream":False}
-    if planner.url.startswith("https://api.openai.com/"):
-        body["store"] = False
-    # Gemini and OpenAI support JSON mode; strict Pydantic validation remains the final gate.
-    body["response_format"] = {"type":"json_object"}
+    url = planner.url
+    native = getattr(planner,"native","compatible")
     headers = {"Content-Type":"application/json"}
-    if planner.key:
-        headers["Authorization"] = "Bearer " + planner.key
-    request = urllib.request.Request(planner.url,data=json.dumps(body).encode(),headers=headers,method="POST")
+    if native == "ollama":
+        endpoint = urlsplit(url)
+        url = f"{endpoint.scheme}://{endpoint.netloc}/api/chat"
+        converted = []
+        for message in messages:
+            content = message["content"]
+            row = {"role":message["role"],"content":content if isinstance(content,str) else "\n".join(p["text"] for p in content if p["type"]=="text")}
+            if not isinstance(content,str):
+                images = [p["image_url"]["url"].split(",",1)[1] for p in content if p["type"]=="image_url"]
+                if images: row["images"] = images
+            converted.append(row)
+        body.update(messages=converted,format=schema or "json",think=False,keep_alive="10m",
+                    options={"temperature":0,"num_ctx":8192,"num_predict":400})
+    elif native == "gemini":
+        model = planner.model.removeprefix("models/")
+        url = "https://generativelanguage.googleapis.com/v1beta/models/"+quote(model,safe="")+":generateContent"
+        headers["x-goog-api-key"] = planner.key
+        body = {"contents":[],"generationConfig":{"responseMimeType":"application/json","temperature":0}}
+        for message in messages:
+            content = message["content"]
+            parts = [{"text":content}] if isinstance(content,str) else []
+            if not isinstance(content,str):
+                for p in content:
+                    if p["type"]=="text": parts.append({"text":p["text"]})
+                    elif p["type"]=="image_url":
+                        prefix,data=p["image_url"]["url"].split(",",1)
+                        parts.append({"inlineData":{"mimeType":prefix.split(":",1)[1].split(";",1)[0],"data":data}})
+                    elif p["type"]=="input_audio":
+                        parts.append({"inlineData":{"mimeType":"audio/wav","data":p["input_audio"]["data"]}})
+            if message["role"]=="system": body["systemInstruction"]={"parts":parts}
+            else: body["contents"].append({"role":"user","parts":parts})
+    else:
+        if url.startswith("https://api.openai.com/"): body["store"] = False
+        body["response_format"] = {"type":"json_object"}
+        if planner.key: headers["Authorization"] = "Bearer " + planner.key
+    request = urllib.request.Request(url,data=json.dumps(body).encode(),headers=headers,method="POST")
     try:
-        with planner.opener.open(request,timeout=35) as response:
+        with planner.opener.open(request,timeout=120 if native=="ollama" else 60) as response:
             raw = response.read(1024*1024+1)
         if len(raw)>1024*1024:
             raise ValueError("Response too large")
-        return json.loads(raw)["choices"][0]["message"]["content"]
-    except Exception:
-        raise DesktopError("The configured model did not return a valid response. Check model access and connection.") from None
+        data=json.loads(raw)
+        if native=="ollama": output=data["message"]["content"]
+        elif native=="gemini": output="".join(p.get("text","") for p in data["candidates"][0]["content"]["parts"] if not p.get("thought"))
+        else: output=data["choices"][0]["message"]["content"]
+        if not isinstance(output,str) or not output.strip(): raise ValueError("Empty response")
+        return output
+    except urllib.error.HTTPError as exc:
+        advice={400:"Model rejected the request or input format.",401:"Check API credentials.",403:"Check model permissions.",404:"Model not installed or unavailable; check its exact name.",429:"Model quota or rate limit reached.",503:"Model service unavailable or overloaded."}
+        raise DesktopError(f"Model HTTP {exc.code}: {advice.get(exc.code,'Provider request failed.')}") from None
+    except (urllib.error.URLError,TimeoutError,OSError):
+        raise DesktopError("Cannot reach the model or inference timed out. Check Ollama/connection and model availability.") from None
+    except (ValueError,KeyError,IndexError,TypeError):
+        raise DesktopError("Model returned empty or unsupported output. Select a vision/instruct model.") from None
 
 
 def model_propose(planner, user, observation, history):
@@ -105,8 +148,18 @@ def model_propose(planner, user, observation, history):
         "recent_step_results":history[-10:],
     },ensure_ascii=False)}]
     if observation["image"]:
-        content.append({"type":"image_url","image_url":{"url":"data:image/png;base64,"+base64.b64encode(observation["image"]).decode()}})
-    return Proposal.model_validate_json(request_json(planner,[{"role":"system","content":PROMPT},{"role":"user","content":content}]))
+        image=observation["image"]
+        if getattr(planner,"native","")=="ollama":
+            from io import BytesIO
+            from PIL import Image
+            with Image.open(BytesIO(image)) as screenshot:
+                screenshot.thumbnail((1440,1440))
+                encoded=BytesIO(); screenshot.save(encoded,format="PNG"); image=encoded.getvalue()
+        content.append({"type":"image_url","image_url":{"url":"data:image/png;base64,"+base64.b64encode(image).decode()}})
+    try:
+        return Proposal.model_validate_json(request_json(planner,[{"role":"system","content":PROMPT},{"role":"user","content":content}],Proposal.model_json_schema()))
+    except ValueError:
+        raise DesktopError("Model returned invalid action JSON. No input was dispatched.") from None
 
 
 def safe_url(url):
@@ -130,6 +183,22 @@ def point(window, x, y):
     b = window.bounds
     return (b.left + (b.right-b.left-1)*x//999,
             b.top + (b.bottom-b.top-1)*y//999)
+
+
+def exact_launch(prompt, apps):
+    """General catalog lookup, not a task-specific workflow or arbitrary shell command."""
+    match=re.fullmatch(r"\s*(?:please\s+)?(?:open|launch|start)\s+(.+?)\s*[.!?]?\s*",prompt,re.I)
+    if not match: return None
+    def normalized(name):
+        return " ".join(re.findall(r"[\w]+",name.casefold()))
+    name=normalized(match.group(1))
+    if name=="system settings": name="windows settings"
+    matches=[i for i,a in enumerate(apps) if normalized(a["name"])==name]
+    if not matches:
+        matches=[i for i,a in enumerate(apps) if normalized(a["name"]).endswith(" "+name)]
+    ids={apps[i]["id"] for i in matches}
+    if len(ids)!=1: return None
+    return Proposal(kind="launch",app=matches[0],message="Open "+apps[matches[0]]["name"])
 
 
 def validate(p, obs):
@@ -198,13 +267,14 @@ class Run:
 
     def change(self,status,message):
         with self.lock:
+            if self.status==status and self.message==message: return
             self.status,self.message=status,message
             self.revision+=1
 
     def snapshot(self):
         with self.lock:
             return {"id":self.id,"status":self.status,"message":self.message,
-                    "revision":self.revision,"step":self.step,"history":list(self.history)}
+                    "revision":self.revision,"step":self.step,"history":list(self.history),"finished":self.finished}
 
     def check(self):
         check_cancelled(self.stop)
@@ -220,6 +290,7 @@ class GeneralManager:
         self.lock=RLock()
         self.current=None
         self.session=None
+        self.pending=None
 
     def snapshot(self):
         with self.lock:
@@ -228,14 +299,18 @@ class GeneralManager:
     def start(self,req):
         with self.lock:
             if self.current and not self.current.finished:
-                raise DesktopError("Previous task is still running; stop it first.")
-            if not self.available:
-                raise DesktopError("Configure Gemini or another compatible vision model first.")
-            run=Run(req)
-            self.current=run
-            self.session=DesktopSession(self.driver)
-            Thread(target=self._loop,args=(run,self.session),daemon=True).start()
-            return run.snapshot()
+                self.pending=req
+                self.current.stop.set(); self.current.approval.set(); self.session.cancel()
+                self.current.change("switching","Switching to your new instruction")
+                return self.current.snapshot()
+            return self._start(req)
+
+    def _start(self,req):
+        run=Run(req)
+        self.current=run
+        self.session=DesktopSession(self.driver)
+        Thread(target=self._loop,args=(run,self.session),daemon=True).start()
+        return run.snapshot()
 
     def approve(self,ident,revision):
         with self.lock:
@@ -252,6 +327,7 @@ class GeneralManager:
 
     def stop(self):
         with self.lock:
+            self.pending=None
             r=self.current
             if r and not r.finished:
                 r.stop.set()
@@ -337,12 +413,15 @@ class GeneralManager:
         start=monotonic()
         try:
             apps=self.driver.installed_apps()
+            simple=exact_launch(run.request.prompt,apps)
+            if simple is None and not self.available:
+                raise DesktopError("Configure a local or cloud vision model for multi-step requests.")
             repeats=0
             previous=None
             for _ in range(MAX_STEPS):
                 run.check()
                 run.change("planning","Looking at the desktop")
-                a=self._step(run,apps)
+                a=validate(simple,{"apps":apps}) if simple is not None and run.step==0 else self._step(run,apps)
                 kind=a["kind"]
                 if kind in {"finish","ask"}:
                     run.change("completed",a["summary"])
@@ -368,12 +447,19 @@ class GeneralManager:
                     run.step+=1
                     run.history.append(kind+" input dispatched; verify with next observation.")
                 record_step(engine="general-agent",status="dispatched",duration_ms=int((monotonic()-start)*1000),kind=kind)
+                if simple is not None:
+                    run.change("completed",a["summary"]+" — launch requested.")
+                    return
             raise DesktopError("Task step limit reached; ask for a smaller follow-up.")
         except Exception as exc:
             if run.stop.is_set():
-                run.change("stopped","Stopped. Previously dispatched input cannot be undone.")
+                with self.lock:
+                    if self.pending is None: run.change("stopped","Stopped. Previously dispatched input cannot be undone.")
             else:
                 run.change("error",str(exc) if isinstance(exc,DesktopError) else "Planner or desktop action failed validation.")
         finally:
             with self.lock:
                 run.finished=True
+                if self.pending is not None:
+                    req,self.pending=self.pending,None
+                    self._start(req)

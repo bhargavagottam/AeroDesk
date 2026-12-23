@@ -5,10 +5,11 @@ const path = require('node:path')
 const net = require('node:net')
 
 let panel, overlay, overlayTimer, backend, token, port
-let quitting = false, eventStream, reconnectTimer, lastAssistantRevision = ''
+let quitting = false, eventStream, reconnectTimer
+let expanded = false
 const lock = app.requestSingleInstanceLock()
 if (!lock) app.quit()
-app.on('second-instance', () => panel?.show())
+app.on('second-instance', () => panel?.showInactive())
 
 function getPort() {
   return new Promise((resolve, reject) => {
@@ -62,18 +63,27 @@ function connectEvents() {
     eventStream.addEventListener('close', () => { if (!quitting) reconnectTimer = setTimeout(connectEvents, 1500) })
   } catch { reconnectTimer = setTimeout(connectEvents, 1500) }
 }
+function dockPanel() {
+  if (!panel || panel.isDestroyed()) return
+  const area = screen.getDisplayMatching(panel.getBounds()).workArea
+  const width = Math.min(360,area.width), height = Math.min(expanded ? 264 : 82,area.height)
+  panel.setBounds({x:Math.round(area.x+(area.width-width)/2),y:area.y+area.height-height-16,width,height})
+}
 function createPanel() {
   const area = screen.getPrimaryDisplay().workArea
-  const height = Math.min(420, area.height - 24)
   panel = new BrowserWindow({
-    width: 365, height, minWidth: 325, minHeight: 240,
-    x: area.x + area.width - 379, y: area.y + 12,
-    title: 'AeroDesk', backgroundColor: '#10222a', alwaysOnTop: true,
+    width: 360, height: 82, x: Math.round(area.x+(area.width-360)/2), y: area.y+area.height-98,
+    title: 'AeroDesk', backgroundColor: '#142129', alwaysOnTop: true,
+    frame:false, resizable:false, maximizable:false, fullscreenable:false, skipTaskbar:true,
+    autoHideMenuBar:true, show:false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true,
       nodeIntegration: false, sandbox: true, webSecurity: true, backgroundThrottling: false
     }
   })
+  panel.removeMenu()
+  panel.once('ready-to-show',()=>{dockPanel();panel?.showInactive()})
+  screen.on('display-metrics-changed',dockPanel)
   panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   panel.webContents.on('will-navigate', e => e.preventDefault())
   panel.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
@@ -165,6 +175,7 @@ if (lock) app.whenReady().then(async () => {
   registered('marker', point => showMarker(point))
   registered('clear', () => clearMarker())
   registered('hide', () => panel?.hide())
+  registered('expand', value => { expanded = value===true; dockPanel() })
   registered('voice', bytes => {
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > 8 * 1024 * 1024) throw new Error('Invalid recording.')
     return call('POST', '/voice', bytes, true)
@@ -172,27 +183,17 @@ if (lock) app.whenReady().then(async () => {
   registered('assistant-start', async prompt => {
     if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000) throw new Error('Invalid instruction.')
     clearMarker()
-    panel?.hide()
-    await new Promise(resolve=>setTimeout(resolve,180))
-    try { return await call('POST','/assistant',{ prompt, consent:true, excluded_hwnd:ownHandle() || 0 }) }
-    catch(e) { panel?.showInactive(); throw e }
+    panel?.blur()
+    return call('POST','/assistant',{ prompt, consent:true, excluded_hwnd:ownHandle() || 0 })
   })
   registered('assistant-current', async () => {
     const state = await call('GET','/assistant/current')
-    const key = state ? state.id + ':' + state.revision : ''
-    if (state && key !== lastAssistantRevision && ['approval','completed','stopped','error'].includes(state.status) && !panel?.isVisible()) {
-      // Show the approval or result, but do not steal focus from the active app.
-      panel?.showInactive()
-    }
-    lastAssistantRevision = key
     return state
   })
   registered('assistant-approve', async (id, rev) => {
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid task ID.')
-    panel?.hide()
-    await new Promise(resolve=>setTimeout(resolve,180))
-    try { return await call('POST','/assistant/'+id+'/approve',revision(rev)) }
-    catch(e) { panel?.showInactive(); throw e }
+    panel?.blur()
+    return call('POST','/assistant/'+id+'/approve',revision(rev))
   })
   registered('assistant-stop', async () => {
     const state=await call('POST','/assistant/stop')
@@ -200,13 +201,13 @@ if (lock) app.whenReady().then(async () => {
     return state
   })
   globalShortcut.register('CommandOrControl+Alt+Space', () => {
-    if (panel?.isVisible()) panel.hide(); else panel?.show()
+    if (panel?.isVisible()) panel.hide(); else panel?.showInactive()
   })
   globalShortcut.register('CommandOrControl+Alt+Escape', async () => {
     clearMarker()
     allowedMarker = null
     try { await call('POST', '/stop') } catch {}
-    panel?.show()
+    panel?.showInactive()
   })
 })
 app.on('before-quit', () => {

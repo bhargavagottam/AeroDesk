@@ -2,11 +2,23 @@
 
 AeroDesk is independent and uses a general vision-and-action agent, rather than hardcoded task workflows. It discovers installed Start menu applications and open windows, sees the active window, chooses a next step, verifies the result through another observation, and can switch programs as needed.
 
-## Run
+## Local-first mode (recommended for private desktop use)
 
-Pull develop, keep the existing backend virtual environment and Gemini configuration. From apps/desktop, npm install then npm start. If Python dependencies are missing use backend's .venv/scripts/python.exe -m pip install -e ".[desktop,uia]". Gemini is recognized by its configured OpenAI-compatible Google endpoint. A local Whisper model remains optional; if none is configured and Gemini is the provider, the same configured Gemini API handles transcription. Audio is segmented locally into utterances; this is turn-based, not continuous Gemini Live streaming.
+Use Ollama for visual reasoning and faster-whisper for speech. These are independent of Gemini and no API key is required. Install and open [Ollama for Windows](https://ollama.com/download/windows), then from the repository root:
 
-Click the large microphone once to start. The panel is compact and hides during task execution to avoid obstructing the target window. Say an instruction naturally. No window selection, text box or per-step Continue button is required. The task loops automatically, with a maximum of 24 steps and five minutes. If an action needs confirmation, AeroDesk speaks the proposal and shows the compact review. Say "allow", "stop", or "deny". Say "stop listening" to shut off the microphone and stop any active task. Ctrl+Alt+Esc cancels independently of speech transcription, and Ctrl+Alt+Space summons/hides the panel. Voice stop is subject to transcription latency; user input already sent to an app cannot be undone.
+```powershell
+git pull origin develop
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-local.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\start-local.ps1
+```
+
+The setup script downloads `qwen3-vl:4b-instruct` and Whisper `small.en` once and installs optional backend dependencies in the existing `.venv`. The start script verifies the local model is installed and starts the desktop app. Use `-Model qwen3-vl:8b-instruct` on both scripts for a larger vision model, or `-Whisper base.en` for faster English transcription. For multilingual voice use `-Whisper small`. The model files stay on the computer; downloads require connectivity. Local speed depends on hardware, other applications and task complexity. Start with 4B and measure before moving up. The local model is called using Ollama's native structured-output API, with a bounded context and image size, and kept loaded for 10 minutes after a request. Simple exact installed-app launches need no model; multi-step tasks use the same general agent. `Launch requested` is not proof that a window opened.
+
+## Cloud fallback
+
+Pull develop, keep the existing backend virtual environment and Gemini configuration. From apps/desktop, npm install then npm start. If Python dependencies are missing use backend's .venv/scripts/python.exe -m pip install -e ".[desktop,uia]". Gemini is recognized by the configured Google endpoint (or provider `gemini`) and general assistant requests use Google's native content-generation API. Errors report the HTTP status or malformed output without exposing the provider response or credentials. A local Whisper model remains optional; if none is configured and Gemini is the provider, the same configured Gemini API handles transcription. Audio is segmented locally into utterances; this is turn-based, not continuous streaming.
+
+Click the microphone once to start. AeroDesk stays in a small, non-maximizable, always-on-top dock at the bottom center of the screen. Use the ellipsis only to see details or settings. Say an instruction naturally; a new instruction cancels the previous one and is queued until the existing worker releases control, without requiring you to repeat it. No window selection or text box is required. The task loops automatically, with a maximum of 24 steps and five minutes. If an action needs confirmation, AeroDesk speaks the proposal and shows the approval status. Say "allow", "stop", or "deny". Say "stop listening" to shut off the microphone and stop any active task. Ctrl+Alt+Esc cancels independently of speech transcription, and Ctrl+Alt+Space summons/hides the panel. Voice stop is subject to transcription latency; user input already sent to an app cannot be undone. The dock is visible during work and may obscure a small part of the underlying window; target hit-testing remains enabled. The microphone pauses during spoken feedback to limit echo, and does not automatically listen at startup.
 
 Examples (not templates):
 - Open Chrome, search for running shoes, and tell me what you find.
