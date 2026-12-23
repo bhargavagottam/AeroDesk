@@ -4,6 +4,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$env:AERODESK_PYTHON = Join-Path $root 'backend\.venv-local\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $env:AERODESK_PYTHON)) { throw 'Run scripts\setup-local.ps1 first to create the Python 3.12 environment.' }
 $env:AERODESK_PROVIDER = 'local'
 $env:AERODESK_BASE_URL = 'http://127.0.0.1:11434/v1'
 $env:AERODESK_MODEL = $Model

@@ -4,8 +4,15 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$python = Join-Path $root 'backend\.venv\Scripts\python.exe'
-if (-not (Test-Path -LiteralPath $python)) { throw 'Create the backend .venv first (Python 3.12 recommended).' }
+$venv = Join-Path $root 'backend\.venv-local'
+$python = Join-Path $venv 'Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $python)) {
+    Write-Host 'Creating a dedicated Python 3.12 environment for local inference...'
+    & py -3.12 -m venv $venv
+    if ($LASTEXITCODE -ne 0) { throw 'Install Python 3.12 (64-bit) and rerun setup-local.ps1.' }
+}
+& $python -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3,12) else 1)'
+if ($LASTEXITCODE -ne 0) { throw 'The dedicated .venv-local must use Python 3.12. The original .venv is not changed.' }
 $ollama = (Get-Command ollama.exe -ErrorAction SilentlyContinue).Source
 if (-not $ollama) { $ollama = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe' }
 if (-not (Test-Path -LiteralPath $ollama)) { throw 'Install Ollama for Windows from https://ollama.com/download/windows, launch it, and rerun.' }

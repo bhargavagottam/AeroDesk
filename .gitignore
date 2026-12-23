@@ -1,6 +1,8 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-local/
+.venv-py315/
 .env
 .env.*
 !.env.example
