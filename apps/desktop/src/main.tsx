@@ -25,6 +25,7 @@ function App() {
   const speechSeq=useRef(0)
   const requestEpoch=useRef(0)
   const lastSpoken=useRef({text:'',until:0})
+  const lastAccepted=useRef({text:'',until:0})
   const speechEnabled=useRef(true)
   speechEnabled.current=speech
   const ready=useRef(false)
@@ -53,7 +54,7 @@ function App() {
       if(announced.current!==key&&['approval','completed'].includes(next.status)) {
         announced.current=key
         if(next.status==='approval')speak(next.message+'. Say allow to proceed.')
-        else speak(next.message)
+        else speak(next.message.startsWith('Opened ')?'Done.':next.message)
       }
     }
   }
@@ -87,21 +88,33 @@ function App() {
     try{const next=await window.aero.assistantApprove(current.id,current.revision);if(epoch===requestEpoch.current)apply(next)}
     catch(e){setError(errorText(e))}
   }
-  async function route(text:string) {
+  async function route(text:string,source:'voice'|'text'='voice') {
     if(!text.trim())return
     const command=clean(text)
-    if(Date.now()<lastSpoken.current.until&&command===lastSpoken.current.text)return
-    setHeard(text);setError('')
     if(['stop listening','aerodesk stop listening','go to sleep'].includes(command)) {
       enabled.current=false;mic.current?.close();mic.current=null;setListening(false);setStatus('Mic off');await stopTask();return
     }
-    if(['stop','stop task','cancel','cancel task','aerodesk stop','pause'].includes(command)){await stopTask();return}
+    if(['stop','stop task','cancel','cancel task','aerodesk stop','aero desk stop','pause'].includes(command)){await stopTask();return}
     const current=latest.current
     if(current?.status==='approval'){
       if(['allow','yes','approve','allow once','go ahead'].includes(command)){await approve(current);return}
       if(['deny','no','reject'].includes(command)){await stopTask();return}
     }
+    // A continuously listening microphone must not cancel a task because of its
+    // own TTS, room conversation, or a duplicate transcription.
+    if(source==='voice'){
+      if(Date.now()<lastSpoken.current.until&&(command===lastSpoken.current.text||command.length>4&&lastSpoken.current.text.includes(command)))return
+      if(['done','okay','ok','yes','no','thank you','thanks','you'].includes(command))return
+      if(Date.now()<lastAccepted.current.until&&command===lastAccepted.current.text&&current?.status!=='error'&&current?.status!=='stopped')return
+      const replacement=text.match(/^\s*(?:aerodesk|aero desk|instead|new command)[,:\s]+(.+)$/i)
+      if(active(current)){
+        if(!replacement)return
+      }
+      if(replacement)text=replacement[1].trim()
+    }
     if(taskBusy.current)return
+    lastAccepted.current={text:clean(text),until:Date.now()+8000}
+    setHeard(text);setError('')
     taskBusy.current=true
     const epoch=++requestEpoch.current
     try{const next=await window.aero.assistantStart(text);if(epoch===requestEpoch.current)apply(next);setStatus('Working')}
@@ -131,7 +144,7 @@ function App() {
       if(enabled.current){setListening(true);setStatus('Listening')}else instance.close()
     }catch(e){mic.current?.close();mic.current=null;enabled.current=false;setListening(false);setError(errorText(e))}
   }
-  const label=error||task?.status==='error'?'Check details':task?.status==='approval'?'Say allow':active(task)?task?.status==='switching'?'Switching':'Working':listening?status==='Transcribing'?'Hearing you':'Listening':health?health.voice_configured?'Mic off':'Set up voice':'Connecting'
+  const label=error||task?.status==='error'?'Check details':task?.status==='approval'?'Say allow':active(task)?task?.status==='switching'?'Switching':task?.status==='executing'?task.message:'Planning':listening?status==='Transcribing'?'Hearing you':task?.status==='completed'?'Done · listening':task?.status==='stopped'?'Stopped · ready':'Listening':health?health.voice_configured?'Mic off':'Set up voice':'Connecting'
   const detail=error||task?.message||heard||'Press the microphone to listen.'
   useEffect(()=>{
     if(error||task?.status==='error'||task?.status==='approval'){
@@ -152,7 +165,7 @@ function App() {
       {heard&&<div className="heard">{heard}</div>}
       {task?.status==='approval'&&<div className="approve"><button onClick={()=>approve(task)}>Allow once</button><button onClick={stopTask}>Stop</button></div>}
       <label><input type="checkbox" checked={speech} onChange={e=>setSpeech(e.target.checked)}/> Spoken responses</label>
-      <div className="fallback"><input value={input} placeholder="Optional text command" onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&input.trim()){route(input);setInput('')}}}/><button onClick={()=>{if(input.trim()){route(input);setInput('')}}}>Go</button></div>
+      <div className="fallback"><input value={input} placeholder="Optional text command" onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&input.trim()){route(input,'text');setInput('')}}}/><button onClick={()=>{if(input.trim()){route(input,'text');setInput('')}}}>Go</button></div>
       <small>{health?.voice_provider==='local'?'Local speech':health?.voice_provider==='gemini'?'Gemini speech':'Voice not configured'} · Ctrl+Alt+Esc stops</small>
     </section>}
   </main>

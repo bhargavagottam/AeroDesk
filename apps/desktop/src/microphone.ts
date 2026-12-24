@@ -8,6 +8,7 @@ export class Microphone {
   private pre:Float32Array[]=[]
   private parts:Float32Array[]=[]
   private voiced=0
+  private speechDuration=0
   private silence=0
   private recording=false
   private processing=false
@@ -25,7 +26,7 @@ export class Microphone {
     this.node.onaudioprocess=e=>this.receive(new Float32Array(e.inputBuffer.getChannelData(0)))
     this.source.connect(this.node);this.node.connect(this.gain);this.gain.connect(this.context.destination)
   }
-  reset(){this.parts=[];this.pre=[];this.voiced=0;this.silence=0;this.recording=false}
+  reset(){this.parts=[];this.pre=[];this.voiced=0;this.speechDuration=0;this.silence=0;this.recording=false}
   private receive(samples:Float32Array){
     if(this.closed||this.processing||this.muted()||!this.context){this.reset();return}
     const rate=this.context.sampleRate
@@ -36,16 +37,18 @@ export class Microphone {
       this.pre.push(samples)
       while(this.pre.reduce((n,x)=>n+x.length,0)>rate*.35&&this.pre.length>1)this.pre.shift()
       this.voiced=loud?this.voiced+duration:0
-      if(this.voiced>=.09){this.recording=true;this.parts=[...this.pre];this.pre=[];this.silence=0}
+      if(this.voiced>=.16){this.recording=true;this.parts=[...this.pre];this.pre=[];this.silence=0;this.speechDuration=this.voiced}
       return
     }
     this.parts.push(samples)
+    if(loud)this.speechDuration+=duration
     this.silence=loud?0:this.silence+duration
     const length=this.parts.reduce((n,x)=>n+x.length,0)
     if(this.silence>0.72||length>rate*17){
-      const wav=this.wav(this.parts,rate,length)
+      const valid=this.speechDuration>=.24
+      const wav=valid?this.wav(this.parts,rate,length):null
       this.reset()
-      if(length<rate*.35)return
+      if(!wav||length<rate*.35)return
       this.processing=true
       this.onAudio(wav).catch(()=>{}).finally(()=>{this.processing=false;this.reset()})
     }

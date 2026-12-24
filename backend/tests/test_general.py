@@ -56,6 +56,39 @@ class GeneralTests(unittest.TestCase):
         apps=[{"name":"Notepad","id":"builtin:notepad"},{"name":"Notepad","id":"Windows.Notepad"}]
         self.assertEqual(exact_launch("Open Notepad",apps).app,0)
 
+    def test_app_launch_uses_builtin_without_slow_catalog_and_verifies(self):
+        d=MultiDesktop()
+        d.builtin_apps=lambda:[{'name':'Notepad','id':'builtin:notepad'}]
+        d.installed_apps=lambda:self.fail('Full discovery must not run for a builtin launch')
+        d.verify_launch=lambda app,stop: d.browser
+        m=GeneralManager(d,None)
+        m.start(GeneralRequest(prompt='Open the note pad.',consent=True,excluded_hwnd=0))
+        state=until(m,{'completed','error'})
+        self.assertEqual(state['status'],'completed')
+        self.assertIn('window verified',state['message'])
+        self.assertEqual(d.events,[('launch_installed','Notepad')])
+
+    def test_duplicate_command_does_not_cancel_inflight_task(self):
+        d=MultiDesktop()
+        m=GeneralManager(d,None,lambda *_:Proposal(kind='click',x=500,y=500,message='Click'))
+        req=GeneralRequest(prompt='Click a button',consent=True,excluded_hwnd=0)
+        m.start(req)
+        old=until(m,{'approval'})
+        repeat=m.start(GeneralRequest(prompt='Click a button.',consent=True,excluded_hwnd=0))
+        self.assertEqual(repeat['id'],old['id'])
+        self.assertEqual(repeat['status'],'approval')
+        m.stop()
+
+    def test_failed_window_verification_does_not_claim_completion(self):
+        d=MultiDesktop()
+        def fail(_app,_stop):raise DesktopError('No matching window')
+        d.verify_launch=fail
+        m=GeneralManager(d,None)
+        m.start(GeneralRequest(prompt='Open Chrome',consent=True,excluded_hwnd=0))
+        state=until(m,{'completed','error'})
+        self.assertEqual(state['status'],'error')
+        self.assertIn('No matching window',state['message'])
+
     def test_action_schema_requires_each_actions_fields(self):
         variants={v['properties']['kind']['enum'][0]:v for v in proposal_schema()['oneOf']}
         self.assertIn('app',variants['launch']['required'])

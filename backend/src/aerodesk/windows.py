@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import sys
 from threading import Event
+from time import monotonic
+import re
 
 from .controller import DesktopError, check_cancelled
 from .models import Bounds, UIControl, WindowInfo, WindowRef
@@ -156,9 +158,45 @@ class WindowsDriver:
         from .discovery import installed_apps
         return installed_apps()
 
+    def builtin_apps(self):
+        from .discovery import builtin_apps
+        return builtin_apps()
+
     def launch_installed(self, app, stop: Event) -> None:
         from .discovery import launch_installed
         launch_installed(self, app, stop)
+
+    def verify_launch(self, app, stop: Event):
+        """Require an actual matching visible window rather than trusting process dispatch."""
+        ident=app['id']
+        executables={'builtin:notepad':{'notepad.exe'},'builtin:calculator':{'calc.exe','calculatorapp.exe'},'builtin:settings':{'systemsettings.exe'}}.get(ident,set())
+        if ident.startswith('exe:'): executables={Path(ident[4:]).name.casefold()}
+        normalize=lambda text:' '.join(re.findall(r'\w+',text.casefold()))
+        name=normalize(app['name'])
+        match_seen=False
+        identity_unavailable=False
+        until=monotonic()+7
+        while monotonic()<until:
+            check_cancelled(stop)
+            for w in self.windows():
+                if executables:
+                    try: match=self._process_executable(w.ref.pid) in executables
+                    except DesktopError:
+                        match=False
+                        if name and (' '+name+' ') in (' '+normalize(w.title)+' '): identity_unavailable=True
+                else:
+                    match=bool(name and (' '+name+' ') in (' '+normalize(w.title)+' '))
+                if match:
+                    match_seen=True
+                    try: self.activate(w.ref,stop)
+                    except DesktopError: continue
+                    return w
+            stop.wait(.2)
+        if match_seen:
+            raise DesktopError('Found '+app['name']+' but Windows refused foreground activation. Select the app window, then retry.')
+        if identity_unavailable:
+            raise DesktopError('Found a possible '+app['name']+' window, but Windows denied process identity access. Run AeroDesk and the target app at the same privilege level.')
+        raise DesktopError('Windows received the launch request, but AeroDesk could not verify '+app['name']+' in the foreground.')
 
     def _process_executable(self, pid: int) -> str:
         kernel = C.WinDLL("kernel32", use_last_error=True)

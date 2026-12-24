@@ -235,6 +235,8 @@ def exact_launch(prompt, apps):
     def normalized(name):
         return " ".join(re.findall(r"[\w]+",name.casefold()))
     name=normalized(match.group(1))
+    name=re.sub(r'^(?:the|a|an)\s+','',name)
+    name=re.sub(r'\s+please$','',name)
     if name=="system settings": name="windows settings"
     matches=[i for i,a in enumerate(apps) if normalized(a["name"])==name]
     # Windows may list a built-in app twice via Get-StartApps and our catalog.
@@ -243,6 +245,8 @@ def exact_launch(prompt, apps):
     if len(builtin)==1: return Proposal(kind="launch",app=builtin[0],message="Open "+apps[builtin[0]]["name"])
     if not matches:
         matches=[i for i,a in enumerate(apps) if normalized(a["name"]).endswith(" "+name)]
+    if not matches:
+        matches=[i for i,a in enumerate(apps) if normalized(a['name']).replace(' ','')==name.replace(' ','')]
     ids={apps[i]["id"] for i in matches}
     if len(ids)!=1: return None
     return Proposal(kind="launch",app=matches[0],message="Open "+apps[matches[0]]["name"])
@@ -254,8 +258,9 @@ def validate(p, obs):
         if p.app >= len(obs["apps"]):
             raise DesktopError("Unknown installed application.")
         app = obs["apps"][p.app]
+        risky=re.search(r"\b(?:terminal|powershell|pwsh|command prompt|cmd|registry editor|regedit|task manager|taskmgr|wscript|cscript|mshta|rundll32)\b",app["name"],re.I)
         return {"kind":"launch","app":app,"summary":"Open "+app["name"],
-                "confirm":p.consequential or bool(BLOCK.search(app["name"])) or bool(re.search(r"terminal|powershell|command prompt|registry editor",app["name"],re.I))}
+                "confirm":p.consequential or bool(BLOCK.search(app["name"])) or bool(risky)}
     if p.kind == "focus":
         if p.window >= len(obs["windows"]):
             raise DesktopError("Unknown window.")
@@ -355,6 +360,9 @@ class GeneralManager:
     def start(self,req):
         with self.lock:
             if self.current and not self.current.finished:
+                normalized=lambda s:' '.join(re.findall(r'\w+',s.casefold()))
+                if normalized(req.prompt)==normalized(self.current.request.prompt) or (self.pending and normalized(req.prompt)==normalized(self.pending.prompt)):
+                    return self.current.snapshot()
                 self.pending=req
                 self.current.stop.set(); self.current.approval.set(); self.session.cancel()
                 self.current.change("switching","Switching to your new instruction")
@@ -448,6 +456,11 @@ class GeneralManager:
         kind=a["kind"]
         if kind=="launch":
             self.driver.launch_installed(a["app"],run.stop)
+            verify=getattr(self.driver,'verify_launch',None)
+            if verify:
+                verified=verify(a['app'],run.stop)
+                run.check()
+                return verified
         elif kind=="focus":
             self.driver.activate(a["window"].ref,run.stop)
         elif kind=="navigate":
@@ -468,8 +481,11 @@ class GeneralManager:
     def _loop(self,run,session):
         start=monotonic()
         try:
-            apps=self.driver.installed_apps()
-            simple=exact_launch(run.request.prompt,apps)
+            # A built-in launch never waits on discovery, screenshots, or an LLM.
+            builtin=getattr(self.driver,'builtin_apps',lambda:[])()
+            simple=exact_launch(run.request.prompt,builtin)
+            apps=builtin if simple is not None else self.driver.installed_apps()
+            if simple is None: simple=exact_launch(run.request.prompt,apps)
             if simple is None and not self.available:
                 raise DesktopError("Configure a local or cloud vision model for multi-step requests.")
             repeats=0
@@ -498,13 +514,13 @@ class GeneralManager:
                     if not run.approved:
                         raise DesktopError("Action was not approved.")
                 run.change("executing",a["summary"])
-                self._execute(run,session,a)
+                verified=self._execute(run,session,a)
                 with run.lock:
                     run.step+=1
                     run.history.append(kind+" input dispatched; verify with next observation.")
                 record_step(engine="general-agent",status="dispatched",duration_ms=int((monotonic()-start)*1000),kind=kind)
                 if simple is not None:
-                    run.change("completed",a["summary"]+" — launch requested.")
+                    run.change("completed","Opened "+a['app']['name']+" (window verified)." if verified else a["summary"]+" - launch requested.")
                     return
             raise DesktopError("Task step limit reached; ask for a smaller follow-up.")
         except Exception as exc:
