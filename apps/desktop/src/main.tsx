@@ -152,13 +152,18 @@ function App() {
     }
   },[error,task?.status])
   function showDetails(){const next=!expanded;setExpanded(next);void window.aero.expand(next)}
+  function closeApp(){
+    enabled.current=false;mic.current?.close();mic.current=null;setListening(false)
+    ++requestEpoch.current;++speechSeq.current;speechSynthesis.cancel()
+    void window.aero.close().catch(e=>setError(errorText(e)))
+  }
   return <main className={expanded?'expanded':''}>
     <div className="dock">
       <div className="dockstate" title={detail}><div className={'dot '+(listening?'live':'')}/><div><strong>AeroDesk</strong><small>{label}</small></div></div>
       <button className={'mic '+(listening?'on':'')} disabled={!health?.voice_configured} onClick={toggle} aria-label={listening?'Stop listening':'Start listening'} title={listening?'Stop listening':'Start listening'}>
         {listening?<div className="wave"><i/><i/><i/><i/><i/></div>:<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6"/></svg>}
       </button>
-      <div className="dockactions"><button className="quiet" title="Stop task (Ctrl+Alt+Esc)" onClick={stopTask} aria-label="Stop task">■</button><button className="quiet" title="Details and settings" onClick={showDetails} aria-expanded={expanded}>{expanded?'⌄':'···'}</button></div>
+      <div className="dockactions"><button className="quiet" title="Stop task (Ctrl+Alt+Esc)" onClick={stopTask} aria-label="Stop task">■</button><button className="quiet" title="Details and settings" onClick={showDetails} aria-expanded={expanded}>{expanded?'⌄':'···'}</button><button className="quiet close" title="Close AeroDesk" onClick={closeApp} aria-label="Close AeroDesk">×</button></div>
     </div>
     {expanded&&<section className="details">
       <div className="summary" title={detail}>{detail}</div>

@@ -8,6 +8,7 @@ let panel, overlay, overlayTimer, backend, token, port
 let quitting = false, eventStream, reconnectTimer
 let backendReady = false
 let backendFailure = ''
+let backendShutdownRequested = false
 let expanded = false
 const lock = app.requestSingleInstanceLock()
 if (!lock) app.quit()
@@ -103,7 +104,22 @@ function createPanel() {
   panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   panel.webContents.on('will-navigate', e => e.preventDefault())
   panel.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
+  panel.on('close', event => { if (!quitting) { event.preventDefault(); void exitApp() } })
   panel.on('closed', () => { panel = null; app.quit() })
+}
+async function exitApp() {
+  if (quitting) return
+  quitting=true
+  // Ask only our authenticated backend to stop its own tasks and exit. Never
+  // terminate other applications or Ollama, which may be shared by other tools.
+  try {
+    if (backendReady && backend?.exitCode===null) {
+      const response=await fetch('http://127.0.0.1:'+port+'/shutdown',{
+        method:'POST',headers:{'X-AeroDesk-Token':token},signal:AbortSignal.timeout(1500),redirect:'error'
+      })
+      backendShutdownRequested=response.ok
+    }
+  } catch {} finally { app.quit() }
 }
 function clearMarker() {
   clearTimeout(overlayTimer)
@@ -191,6 +207,7 @@ if (lock) app.whenReady().then(async () => {
   registered('marker', point => showMarker(point))
   registered('clear', () => clearMarker())
   registered('hide', () => panel?.hide())
+  registered('close', () => { void exitApp() })
   registered('expand', value => { expanded = value===true; dockPanel() })
   registered('voice', bytes => {
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > 8 * 1024 * 1024) throw new Error('Invalid recording.')
@@ -232,6 +249,6 @@ app.on('before-quit', () => {
   clearTimeout(reconnectTimer)
   try { eventStream?.close() } catch {}
   clearMarker()
-  if (backend && backend.exitCode === null) backend.kill()
+  if (!backendShutdownRequested && backend && backend.exitCode === null) backend.kill()
 })
 app.on('window-all-closed', () => app.quit())

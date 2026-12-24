@@ -32,6 +32,14 @@ class ApiTests(unittest.TestCase):
     def test_stop_idle(self):
         self.assertIsNone(self.client.post("/stop",headers=HEADERS).json())
 
+    def test_shutdown_requires_authentication(self):
+        called=[]
+        self.client.app.state.shutdown_callback=lambda:called.append(True)
+        self.assertEqual(self.client.post('/shutdown').status_code,401)
+        self.assertEqual(called,[])
+        self.assertEqual(self.client.post('/shutdown',headers=HEADERS).json(),{'status':'closing'})
+        self.assertEqual(called,[True])
+
     def test_task_validation(self):
         r=self.client.post("/tasks",json={"prompt":"test","share_screen":True},headers=HEADERS)
         self.assertEqual(r.status_code,422)

@@ -77,6 +77,15 @@ def create_app(driver, planner, token: str):
         assistant.stop()
         return manager.stop()
 
+    @app.post("/shutdown", dependencies=deps)
+    def shutdown():
+        assistant.stop()
+        manager.stop()
+        callback = getattr(app.state, "shutdown_callback", None)
+        if callback is not None:
+            callback()
+        return {"status": "closing"}
+
     @app.post("/assistant", dependencies=deps)
     def assistant_start(body: GeneralRequest):
         previous = manager.snapshot()
@@ -156,7 +165,9 @@ def main():
     token = os.environ.get("AERODESK_SERVER_TOKEN", "")
     app = create_app(WindowsDriver(), CompatiblePlanner.from_env(), token)
     port = int(os.getenv("AERODESK_PORT", "8765"))
-    uvicorn.run(app, host="127.0.0.1", port=port, access_log=False, log_level="warning")
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, log_level="warning", timeout_graceful_shutdown=1))
+    app.state.shutdown_callback = lambda: setattr(server, "should_exit", True)
+    server.run()
 
 
 if __name__ == "__main__":

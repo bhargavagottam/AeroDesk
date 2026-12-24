@@ -13,6 +13,7 @@ export interface Aero {
   marker(point: Point): Promise<void>; clearMarker(): Promise<void>
   transcribe(bytes: Uint8Array): Promise<{text: string}>; hide(): Promise<void>
   expand(value:boolean):Promise<void>
+  close():Promise<void>
   onState(callback: (task:Task|null)=>void): ()=>void
   assistantStart(prompt:string):Promise<AssistantTask>
   assistantCurrent():Promise<AssistantTask|null>
